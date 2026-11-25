@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { Lock, User, Eye, EyeOff, X, Mail, Phone, CreditCard, ChevronDown } from 'lucide-react';
-import LogoImage from '../../assets/Diseño sin título (19).png';
+import { Lock, User, Eye, EyeOff, X, Mail, Phone, CreditCard, ChevronDown, Building2 } from 'lucide-react';
+import OrgLogo from '../components/OrgLogo';
 import { getRoleHome } from '../AppRouter';
+import { useOrg } from '../context/OrgContext';
+import { getOrgSlug, setOrgSlug } from '../api/tenant';
 
 const API_URL = '';
 
@@ -11,6 +13,7 @@ const bloodTypes = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 const genders = ['Masculino', 'Femenino', 'Otro'];
 
 export default function Login() {
+    const { org } = useOrg();
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [showPass, setShowPass] = useState(false);
@@ -25,6 +28,21 @@ export default function Login() {
         email: '', phone: '', document_id: '', gender: '', birth_date: ''
     });
     const navigate = useNavigate();
+
+    // DEV ONLY: tenant picker. Populated from a dev-guarded endpoint; renders nothing
+    // in production (endpoint returns 404). Lets you switch clinics without ?org=.
+    const [devOrgs, setDevOrgs] = useState([]);
+    const currentSlug = getOrgSlug();
+    useEffect(() => {
+        axios.get(`${API_URL}/api/organizations/dev-list`)
+            .then(res => setDevOrgs(Array.isArray(res.data) ? res.data : []))
+            .catch(() => setDevOrgs([]));
+    }, []);
+    const switchOrg = (slug) => {
+        if (!slug || slug === currentSlug) return;
+        setOrgSlug(slug);
+        window.location.reload();
+    };
 
     const handleLogin = async (e) => {
         e.preventDefault();
@@ -88,10 +106,31 @@ export default function Login() {
                 <div className="w-full md:w-1/2 p-12 flex flex-col justify-center items-center text-center relative overflow-hidden bg-gradient-to-br from-blue-50 to-indigo-50 border-r border-slate-100">
                     <div className="absolute inset-0 bg-blue-100/30 blur-3xl"></div>
                     <div className="relative z-10 p-6 rounded-3xl mb-8 shadow-xl bg-white/60 backdrop-blur-md border border-white/80">
-                        <img src={LogoImage} alt="IPS Nuestra Señora de Fátima" className="h-40 md:h-56 w-auto object-contain drop-shadow-xl" />
+                        <OrgLogo className="h-40 md:h-56 w-auto drop-shadow-xl" size={80} />
                     </div>
-                    <h1 className="relative z-10 text-3xl font-extrabold text-slate-800 mb-2 tracking-tight">IPS Nuestra Señora de Fátima</h1>
+                    <h1 className="relative z-10 text-3xl font-extrabold text-slate-800 mb-2 tracking-tight">{org.name}</h1>
                     <p className="relative z-10 text-slate-600 text-sm font-medium px-4">Plataforma Integral de Gestión y Resultados</p>
+
+                    {devOrgs.length > 0 && (
+                        <div className="relative z-10 mt-6 w-full max-w-xs">
+                            <label className="flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-600 mb-1">
+                                <Building2 size={13} /> Selector de clínica (dev)
+                            </label>
+                            <select
+                                value={currentSlug || ''}
+                                onChange={(e) => switchOrg(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl bg-white border border-amber-300 text-sm text-slate-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
+                            >
+                                {!currentSlug && <option value="">— elige una clínica —</option>}
+                                {devOrgs.map(o => (
+                                    <option key={o.slug} value={o.slug}>
+                                        {o.name} ({o.slug}){o.is_active ? '' : ' — suspendida'}
+                                    </option>
+                                ))}
+                            </select>
+                            <p className="mt-1 text-[11px] text-slate-500">Estás entrando a: <b>{org.name}</b></p>
+                        </div>
+                    )}
                 </div>
 
                 {/* Right side: Login Card */}

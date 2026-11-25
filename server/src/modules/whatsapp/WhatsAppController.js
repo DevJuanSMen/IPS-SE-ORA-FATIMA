@@ -38,35 +38,37 @@ const WhatsAppController = {
         return num;
     },
 
-    // Helper to log messages
-    async logMessage(phone, body, from_me) {
+    // Helper to log messages. `organizationId` is optional: when the message comes
+    // from a GHL tenant (via the bot bridge) it is set so the row is tenant-scoped;
+    // the legacy single-session WhatsApp path leaves it null.
+    async logMessage(phone, body, from_me, organizationId = null) {
         try {
             const cleanPhone = this.formatPhoneNumber(phone);
             await db.query(
-                'INSERT INTO messages (phone, body, from_me) VALUES ($1, $2, $3)',
-                [cleanPhone, body, from_me]
+                'INSERT INTO messages (organization_id, phone, body, from_me) VALUES ($1, $2, $3, $4)',
+                [organizationId, cleanPhone, body, from_me]
             );
             if (socketIo) {
-                socketIo.emit('new_message', { phone, body, from_me });
+                socketIo.emit('new_message', { organizationId, phone, body, from_me });
             }
         } catch (err) {
             console.error('Error logging message:', err);
         }
     },
 
-    // Helper to send and log replies
+    // Helper to send and log replies. The tenant (if any) travels on msg._organizationId.
     async reply(msg, text) {
         console.log(`[BOT-DEBUG] Preparando para responder a ${msg.from}:`, text);
         try {
             await msg.reply(text);
-            console.log(`[BOT-DEBUG] Mensaje enviado a WhatsApp exitosamente.`);
+            console.log(`[BOT-DEBUG] Mensaje enviado exitosamente.`);
         } catch (e) {
             console.error(`[BOT-DEBUG] Error fatal al hacer msg.reply:`, e);
         }
-        
+
         try {
             const cleanPhone = this.formatPhoneNumber(msg.from);
-            await this.logMessage(cleanPhone, text, true);
+            await this.logMessage(cleanPhone, text, true, msg._organizationId || null);
         } catch (logErr) {
             console.error('[BOT-DEBUG] Error registrando el log del bot:', logErr);
         }
@@ -123,48 +125,45 @@ const WhatsAppController = {
         await this.sendMessage(client, phone, message);
     },
 
-    async getOrCreateSession(phone) {
+    async getOrCreateSession(phone, organizationId = null) {
+        // When a tenant is known, sessions are keyed per (organization_id, phone);
+        // otherwise fall back to phone-only (legacy single-tenant WhatsApp path).
+        const where = organizationId ? 'phone = $1 AND organization_id = $2' : 'phone = $1';
+        const whereParams = organizationId ? [phone, organizationId] : [phone];
         try {
-            let res = await db.query('SELECT * FROM conversation_sessions WHERE phone = $1', [phone]);
+            let res = await db.query(`SELECT * FROM conversation_sessions WHERE ${where}`, whereParams);
             if (res.rows.length === 0) {
                 try {
                     await db.query(
-                        'INSERT INTO conversation_sessions (phone, state, is_bot_active) VALUES ($1, $2, $3)',
-                        [phone, 'ACTIVE', true]
+                        'INSERT INTO conversation_sessions (organization_id, phone, state, is_bot_active) VALUES ($1, $2, $3, $4)',
+                        [organizationId, phone, 'ACTIVE', true]
                     );
                 } catch (insertErr) {
-                    if (insertErr.code === '23505') {
-                        // Unique violation - row was likely inserted between our SELECT and INSERT
-                        res = await db.query('SELECT * FROM conversation_sessions WHERE phone = $1', [phone]);
-                    } else {
-                        throw insertErr;
-                    }
+                    if (insertErr.code !== '23505') throw insertErr; // 23505 = concurrent insert, re-select below
                 }
-                res = await db.query('SELECT * FROM conversation_sessions WHERE phone = $1', [phone]);
+                res = await db.query(`SELECT * FROM conversation_sessions WHERE ${where}`, whereParams);
             }
             return res.rows[0];
         } catch (err) {
             console.error('Bot Error in getOrCreateSession:', err);
             // Fallback: return a basic session object to avoid crashing
-            return { phone, state: 'ACTIVE', is_bot_active: true };
+            return { phone, organization_id: organizationId, state: 'ACTIVE', is_bot_active: true };
         }
     },
 
     // Set bot status
-    async setBotStatus(phone, active) {
-        await db.query(
-            'UPDATE conversation_sessions SET is_bot_active = $1 WHERE phone = $2',
-            [active, phone]
-        );
+    async setBotStatus(phone, active, organizationId = null) {
+        const where = organizationId ? 'phone = $2 AND organization_id = $3' : 'phone = $2';
+        const params = organizationId ? [active, phone, organizationId] : [active, phone];
+        await db.query(`UPDATE conversation_sessions SET is_bot_active = $1 WHERE ${where}`, params);
     },
 
     // Reset conversation
-    async resetConversation(phone) {
+    async resetConversation(phone, organizationId = null) {
         AIService.resetContext(phone);
-        await db.query(
-            'UPDATE conversation_sessions SET state = $1, payload_json = $2 WHERE phone = $3',
-            ['ACTIVE', {}, phone]
-        );
+        const where = organizationId ? 'phone = $3 AND organization_id = $4' : 'phone = $3';
+        const params = organizationId ? ['ACTIVE', {}, phone, organizationId] : ['ACTIVE', {}, phone];
+        await db.query(`UPDATE conversation_sessions SET state = $1, payload_json = $2 WHERE ${where}`, params);
     },
 
     // Main message handler
@@ -178,7 +177,9 @@ const WhatsAppController = {
 
         const phone = this.formatPhoneNumber(msg.from); // Clean @c.us or @lid and ensures 57 prefix
         const text = (msg.body || '').trim();
-        console.log(`[AI-BOT] Received from ${msg.from} (clean: ${phone}): "${text}"`);
+        // Tenant context (set by the GHL bot bridge; null on the legacy WhatsApp path).
+        const organizationId = msg._organizationId || null;
+        console.log(`[AI-BOT] Received from ${msg.from} (clean: ${phone}, org: ${organizationId || 'legacy'}): "${text}"`);
 
         // Test mode commands
         if (text.toLowerCase() === 'activar modo pruebas') {
@@ -200,28 +201,32 @@ const WhatsAppController = {
         }
 
         try {
-            // Check if sender is a doctor
-            const doctorCheck = await db.query('SELECT id FROM doctors WHERE phone LIKE $1 AND is_active = TRUE', [`%${phone}%`]);
+            // Check if sender is a doctor (scoped to the tenant when known)
+            const docSql = organizationId
+                ? 'SELECT id FROM doctors WHERE phone LIKE $1 AND is_active = TRUE AND organization_id = $2'
+                : 'SELECT id FROM doctors WHERE phone LIKE $1 AND is_active = TRUE';
+            const docParams = organizationId ? [`%${phone}%`, organizationId] : [`%${phone}%`];
+            const doctorCheck = await db.query(docSql, docParams);
             if (doctorCheck.rows.length > 0) {
                 console.log(`[AI-BOT] Message from doctor ${phone}. Skipping AI logic.`);
                 return; // Ignore doctors
             }
 
             // 1. Log incoming message
-            await this.logMessage(phone, text, false);
+            await this.logMessage(phone, text, false, organizationId);
 
-            let session = await this.getOrCreateSession(phone);
+            let session = await this.getOrCreateSession(phone, organizationId);
 
             // 2. Handle special commands that work even when bot is inactive
             if (text.toLowerCase() === 'activar bot') {
-                await this.setBotStatus(phone, true);
-                await this.resetConversation(phone);
+                await this.setBotStatus(phone, true, organizationId);
+                await this.resetConversation(phone, organizationId);
                 await this.reply(msg, '✅ Bot reactivado. ¿En qué puedo ayudarte hoy?');
                 return;
             }
 
             if (text.toLowerCase() === 'reiniciar' || text.toLowerCase() === 'empezar de nuevo') {
-                await this.resetConversation(phone);
+                await this.resetConversation(phone, organizationId);
                 await this.reply(msg, '🔄 Conversación reiniciada. ¿Cómo puedo ayudarte?');
                 return;
             }

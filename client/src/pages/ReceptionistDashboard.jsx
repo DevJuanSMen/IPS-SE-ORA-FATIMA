@@ -5,8 +5,8 @@ import {
     MessageSquare, Send, Power, Search, Bell, LogOut,
     Sun, Moon, ChevronLeft, User, RefreshCw, Trash2
 } from 'lucide-react';
-import LogoImage from '../../assets/Diseño sin título (9).png';
 import ProfileView from '../components/ProfileView';
+import OrgLogo from '../components/OrgLogo';
 
 const API_URL = '';
 const socket = io('/');
@@ -133,7 +133,7 @@ export default function ReceptionistDashboard() {
             {/* Header */}
             <header className="flex-shrink-0 px-6 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1635]/95 backdrop-blur-sm z-40 shadow-sm">
                 <div className="flex items-center gap-3">
-                    <img src={LogoImage} alt="Logo" className="h-10 w-auto" />
+                    <OrgLogo className="h-10 w-auto" size={22} />
                     <div>
                         <h1 className="font-bold text-slate-800 dark:text-white text-sm">Atención al Cliente</h1>
                         <p className="text-xs text-slate-500 dark:text-slate-400">Chats de WhatsApp</p>

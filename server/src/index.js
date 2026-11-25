@@ -11,11 +11,17 @@ const path = require('path');
 const app = express();
 const server = http.createServer(app);
 const initializeSchema = require('./db/schema');
+const migrateMultiTenant = require('./db/multitenant');
+const migrateFoundations = require('./db/foundations');
 const poolDb = require('./db/index');
 
 
-// Initialize Database
-initializeSchema().catch(err => console.error('Database initialization error:', err));
+// Initialize Database, then apply the multi-tenant (SaaS) and foundations migrations
+// (branches/sedes, GHL integration tables, multi-vertical support) in order.
+initializeSchema()
+  .then(() => migrateMultiTenant())
+  .then(() => migrateFoundations())
+  .catch(err => console.error('Database initialization error:', err));
 
 const io = new Server(server, {
   cors: {
@@ -25,19 +31,36 @@ const io = new Server(server, {
 });
 
 app.use(cors());
-app.use(express.json({ limit: '50mb' }));
+// Capture the raw body so GHL webhook signatures can be verified over the exact bytes.
+app.use(express.json({
+  limit: '50mb',
+  verify: (req, _res, buf) => { req.rawBody = buf; },
+}));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-let isBotEnabledGlobal = true; // Global state in memory, backed by DB
+// Multi-tenant: resolve the organization (from subdomain or X-Org-Slug) for every
+// request so downstream controllers can scope their queries by req.organizationId.
+const { tenantResolver } = require('./middleware/tenantMiddleware');
+app.use(tenantResolver);
+
+// LEGACY: single global WhatsApp bot toggle, tied to the single whatsapp-web.js
+// session. `settings` is now keyed per-organization (PK organization_id, key), so there
+// is no single global row anymore; we treat the bot as enabled unless EVERY org has it
+// disabled. This whole block is removed when messaging migrates to per-tenant GHL
+// Conversations (see project-direction-ghl-saas).
+let isBotEnabledGlobal = true; // Global in-memory state for the legacy WA session
 const loadSettings = async () => {
   try {
     if (!poolDb || typeof poolDb.query !== 'function') {
       console.error('poolDb.query is not a function. Check db/index.js exports.');
       return;
     }
-    const res = await poolDb.query('SELECT value FROM settings WHERE key = $1', ['is_bot_enabled']);
-    if (res.rows.length > 0) {
-      isBotEnabledGlobal = res.rows[0].value === 'true';
+    const res = await poolDb.query(
+      `SELECT bool_or(value = 'true') AS enabled FROM settings WHERE key = $1`,
+      ['is_bot_enabled']
+    );
+    if (res.rows.length > 0 && res.rows[0].enabled !== null) {
+      isBotEnabledGlobal = res.rows[0].enabled;
       console.log(`[SETTINGS] Global Bot Status: ${isBotEnabledGlobal ? 'ENABLED' : 'DISABLED'}`);
     }
   } catch (e) {
@@ -189,7 +212,17 @@ const initializeClient = async (isRetry = false) => {
   }
 };
 
-initializeClient();
+// Set DISABLE_WHATSAPP=true to run the backend as a pure API server (no Chromium /
+// WhatsApp session). Useful for local development and testing the multi-tenant API.
+const messaging = require('./services/messaging');
+if (process.env.DISABLE_WHATSAPP === 'true') {
+  whatsappStatus = 'disabled';
+  console.log('[WA] WhatsApp integration disabled (DISABLE_WHATSAPP=true)');
+} else {
+  // Register the legacy WA session as the messaging fallback for orgs not yet on GHL.
+  messaging.setLegacyClient(client);
+  initializeClient();
+}
 
 // Socket.io connection
 io.on('connection', (socket) => {
@@ -205,6 +238,7 @@ io.on('connection', (socket) => {
     isBotEnabledGlobal = enabled;
     try {
       if (poolDb && typeof poolDb.query === 'function') {
+        // LEGACY global toggle: applies to all orgs' is_bot_enabled rows (single WA session).
         await poolDb.query('UPDATE settings SET value = $1 WHERE key = $2', [String(enabled), 'is_bot_enabled']);
       }
       io.emit('status_sync', { status: whatsappStatus, isBotEnabledGlobal });
@@ -249,6 +283,11 @@ app.get('/status', (req, res) => {
 });
 
 // Routes
+app.use('/api/organizations', require('./modules/organizations/organizationRoutes'));
+app.use('/api/branches', require('./modules/branches/branchRoutes'));
+app.use('/api/integrations/ghl', require('./modules/integrations/ghl/integrationRoutes'));
+// GHL webhooks (public, signature-verified) — inbound messages + appointment events.
+app.use('/api/webhooks', require('./modules/webhooks/webhookRoutes'));
 app.use('/api/auth', require('./modules/auth/authRoutes'));
 
 const authMiddleware = require('./middleware/authMiddleware');

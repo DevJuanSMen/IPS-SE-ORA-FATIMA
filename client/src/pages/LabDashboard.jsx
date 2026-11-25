@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { LogOut, Sun, Moon, FolderOpen, Image, Upload, X, ChevronLeft, Search, Trash2, Eye } from 'lucide-react';
-import LogoImage from '../../assets/Diseño sin título (9).png';
 import ProfileView from '../components/ProfileView';
+import OrgLogo from '../components/OrgLogo';
+import { useOrg } from '../context/OrgContext';
 
 const API_URL = '';
 
 export default function LabDashboard() {
+    const { org } = useOrg();
     const [user, setUser] = useState(JSON.parse(localStorage.getItem('user') || '{}'));
     const [theme, setTheme] = useState(localStorage.getItem('theme') || 'dark');
     const [showProfile, setShowProfile] = useState(false);
@@ -131,10 +133,10 @@ export default function LabDashboard() {
             {/* Header */}
             <header className="sticky top-0 z-40 px-6 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1635]/95 backdrop-blur-sm shadow-sm">
                 <div className="flex items-center gap-3">
-                    <img src={LogoImage} alt="Logo" className="h-10 w-auto" />
+                    <OrgLogo className="h-10 w-auto" size={22} />
                     <div>
                         <h1 className="font-bold text-slate-800 dark:text-white text-sm">Laboratorio Clínico</h1>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">IPS Nuestra Señora de Fátima</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">{org.name}</p>
                     </div>
                 </div>
                 <div className="flex items-center gap-6">

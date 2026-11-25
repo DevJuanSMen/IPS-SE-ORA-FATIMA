@@ -10,7 +10,26 @@ const login = async (req, res) => {
             return res.status(400).json({ error: 'Username and password are required' });
         }
 
-        const result = await db.query('SELECT * FROM users WHERE username = $1', [username]);
+        // Scope the lookup to the resolved tenant. A SUPERADMIN account lives outside
+        // any organization, so if no tenant user matches we fall back to looking one
+        // up. This lets the platform superadmin sign in from any context (including a
+        // tenant subdomain in local dev), while tenant users are always matched first
+        // and therefore never shadowed.
+        let result = { rows: [] };
+        // Only authenticate tenant users when their organization is active. A suspended
+        // org blocks its own users, but the SUPERADMIN fallback below still works.
+        if (req.organizationId && !(req.tenant && req.tenant.is_active === false)) {
+            result = await db.query(
+                'SELECT * FROM users WHERE organization_id = $1 AND username = $2',
+                [req.organizationId, username]
+            );
+        }
+        if (result.rows.length === 0) {
+            result = await db.query(
+                "SELECT * FROM users WHERE organization_id IS NULL AND username = $1 AND role = 'SUPERADMIN'",
+                [username]
+            );
+        }
 
         if (result.rows.length === 0) {
             return res.status(401).json({ error: 'Invalid credentials' });
@@ -28,7 +47,13 @@ const login = async (req, res) => {
         }
 
         const token = jwt.sign(
-            { id: user.id, username: user.username, role: user.role, reference_id: user.reference_id },
+            {
+                id: user.id,
+                username: user.username,
+                role: user.role,
+                reference_id: user.reference_id,
+                organization_id: user.organization_id
+            },
             process.env.JWT_SECRET || 'fallback_secret_key',
             { expiresIn: '24h' }
         );
@@ -40,6 +65,7 @@ const login = async (req, res) => {
                 username: user.username,
                 role: user.role,
                 reference_id: user.reference_id,
+                organization_id: user.organization_id,
                 full_name: user.full_name,
                 email: user.email,
                 avatar_url: user.avatar_url,
@@ -53,20 +79,27 @@ const login = async (req, res) => {
     }
 };
 
+// Bootstrap the first ADMIN of the CURRENT tenant (one per organization).
 const registerInitialAdmin = async (req, res) => {
     try {
+        if (!req.organizationId) {
+            return res.status(400).json({ error: 'No se pudo determinar la organización' });
+        }
         const { username, password } = req.body;
-        const existing = await db.query('SELECT * FROM users WHERE role = $1', ['ADMIN']);
+        const existing = await db.query(
+            'SELECT 1 FROM users WHERE organization_id = $1 AND role = $2',
+            [req.organizationId, 'ADMIN']
+        );
         if (existing.rows.length > 0) {
-            return res.status(403).json({ error: 'Admin already exists' });
+            return res.status(403).json({ error: 'Admin already exists for this organization' });
         }
 
         const salt = await bcrypt.genSalt(10);
         const hash = await bcrypt.hash(password, salt);
 
         const result = await db.query(
-            'INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING id, username, role',
-            [username, hash, 'ADMIN']
+            'INSERT INTO users (organization_id, username, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, username, role',
+            [req.organizationId, username, hash, 'ADMIN']
         );
 
         res.status(201).json(result.rows[0]);
@@ -76,7 +109,7 @@ const registerInitialAdmin = async (req, res) => {
     }
 };
 
-// Admin creates staff user (DOCTOR, RECEPTIONIST, LAB)
+// Admin creates staff user (DOCTOR, RECEPTIONIST, LAB) within their organization
 const registerUser = async (req, res) => {
     try {
         const { username, password, role, full_name, email, reference_id } = req.body;
@@ -84,8 +117,14 @@ const registerUser = async (req, res) => {
         if (!validRoles.includes(role)) {
             return res.status(400).json({ error: 'Invalid role. Must be DOCTOR, RECEPTIONIST, LAB, MANAGER, or DIRECTOR' });
         }
+        if (!req.organizationId) {
+            return res.status(400).json({ error: 'No se pudo determinar la organización' });
+        }
 
-        const existing = await db.query('SELECT id FROM users WHERE username = $1', [username]);
+        const existing = await db.query(
+            'SELECT id FROM users WHERE organization_id = $1 AND username = $2',
+            [req.organizationId, username]
+        );
         if (existing.rows.length > 0) {
             return res.status(400).json({ error: 'Username already exists' });
         }
@@ -94,10 +133,10 @@ const registerUser = async (req, res) => {
         const hash = await bcrypt.hash(password, salt);
 
         const result = await db.query(
-            `INSERT INTO users (username, password_hash, role, full_name, email, reference_id) 
-             VALUES ($1, $2, $3, $4, $5, $6) 
+            `INSERT INTO users (organization_id, username, password_hash, role, full_name, email, reference_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              RETURNING id, username, role, full_name, email, reference_id, is_active, created_at`,
-            [username, hash, role, full_name || null, email || null, reference_id || null]
+            [req.organizationId, username, hash, role, full_name || null, email || null, reference_id || null]
         );
 
         res.status(201).json(result.rows[0]);
@@ -107,26 +146,33 @@ const registerUser = async (req, res) => {
     }
 };
 
-// Public: patient self-registration
+// Public: patient self-registration within the current tenant
 const registerPatient = async (req, res) => {
     try {
+        if (!req.organizationId) {
+            return res.status(400).json({ error: 'No se pudo determinar la organización' });
+        }
         const { username, password, full_name, email, phone, document_id, gender, birth_date } = req.body;
 
         if (!username || !password || !full_name || !phone) {
             return res.status(400).json({ error: 'username, password, full_name and phone are required' });
         }
 
-        const existing = await db.query('SELECT id FROM users WHERE username = $1', [username]);
+        const existing = await db.query(
+            'SELECT id FROM users WHERE organization_id = $1 AND username = $2',
+            [req.organizationId, username]
+        );
         if (existing.rows.length > 0) {
             return res.status(400).json({ error: 'El usuario ya existe' });
         }
 
-        // Create patient record
+        // Create patient record (phone is unique per organization)
         const patientRes = await db.query(
-            `INSERT INTO patients (full_name, phone, document_id, gender, birth_date) VALUES ($1, $2, $3, $4, $5) 
-             ON CONFLICT (phone) DO UPDATE SET full_name = $1, document_id = $3, gender = $4, birth_date = $5
+            `INSERT INTO patients (organization_id, full_name, phone, document_id, gender, birth_date)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (organization_id, phone) DO UPDATE SET full_name = $2, document_id = $4, gender = $5, birth_date = $6
              RETURNING id`,
-            [full_name, phone, document_id || null, gender || null, birth_date || null]
+            [req.organizationId, full_name, phone, document_id || null, gender || null, birth_date || null]
         );
         const patientId = patientRes.rows[0].id;
 
@@ -134,10 +180,10 @@ const registerPatient = async (req, res) => {
         const hash = await bcrypt.hash(password, salt);
 
         const result = await db.query(
-            `INSERT INTO users (username, password_hash, role, full_name, email, reference_id) 
-             VALUES ($1, $2, 'PATIENT', $3, $4, $5) 
+            `INSERT INTO users (organization_id, username, password_hash, role, full_name, email, reference_id)
+             VALUES ($1, $2, $3, 'PATIENT', $4, $5, $6)
              RETURNING id, username, role, full_name, email, reference_id`,
-            [username, hash, full_name, email || null, patientId]
+            [req.organizationId, username, hash, full_name, email || null, patientId]
         );
 
         res.status(201).json(result.rows[0]);
@@ -147,12 +193,13 @@ const registerPatient = async (req, res) => {
     }
 };
 
-// Get all staff users (admin only)
+// Get all staff users of the current organization (admin only)
 const getUsers = async (req, res) => {
     try {
         const result = await db.query(
-            `SELECT id, username, role, full_name, email, reference_id, is_active, created_at 
-             FROM users WHERE role != 'PATIENT' ORDER BY created_at DESC`
+            `SELECT id, username, role, full_name, email, reference_id, is_active, created_at
+             FROM users WHERE organization_id = $1 AND role != 'PATIENT' ORDER BY created_at DESC`,
+            [req.organizationId]
         );
         res.json(result.rows);
     } catch (err) {
@@ -160,13 +207,13 @@ const getUsers = async (req, res) => {
     }
 };
 
-// Toggle user active/inactive
+// Toggle user active/inactive (scoped to the current organization)
 const toggleUserStatus = async (req, res) => {
     const { id } = req.params;
     try {
         const result = await db.query(
-            'UPDATE users SET is_active = NOT is_active WHERE id = $1 RETURNING id, username, role, is_active',
-            [id]
+            'UPDATE users SET is_active = NOT is_active WHERE id = $1 AND organization_id = $2 RETURNING id, username, role, is_active',
+            [id, req.organizationId]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
         res.json(result.rows[0]);
@@ -179,7 +226,7 @@ const toggleUserStatus = async (req, res) => {
 const getMe = async (req, res) => {
     try {
         const result = await db.query(
-            'SELECT id, username, role, full_name, email, avatar_url, reference_id, notify_personal_phone, created_at FROM users WHERE id = $1',
+            'SELECT id, username, role, full_name, email, avatar_url, reference_id, notify_personal_phone, organization_id, created_at FROM users WHERE id = $1',
             [req.user.id]
         );
         if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });

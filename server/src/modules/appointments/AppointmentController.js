@@ -1,6 +1,8 @@
 const db = require('../../db');
 const AvailabilityService = require('../../services/AvailabilityService');
 const WhatsAppController = require('../whatsapp/WhatsAppController');
+const messaging = require('../../services/messaging');
+const calendarSync = require('../../services/calendarSync');
 
 module.exports = (client) => {
     return {
@@ -11,16 +13,16 @@ module.exports = (client) => {
             }
 
             try {
-                // 1. Get specialty duration (validating it exists)
-                const specialtyRes = await db.query('SELECT duration_minutes FROM specialties WHERE id = $1', [specialtyId]);
+                // 1. Get specialty duration (validating it exists in this org)
+                const specialtyRes = await db.query('SELECT duration_minutes FROM specialties WHERE id = $1 AND organization_id = $2', [specialtyId, req.organizationId]);
                 if (specialtyRes.rows.length === 0) return res.status(404).json({ error: 'Specialty not found' });
 
                 // 2. Find doctors for this specialty via many-to-many join
                 const doctorsRes = await db.query(`
                     SELECT d.id, d.full_name FROM doctors d
                     JOIN doctor_specialties ds ON d.id = ds.doctor_id
-                    WHERE ds.specialty_id = $1 AND d.is_active = TRUE
-                `, [specialtyId]);
+                    WHERE ds.specialty_id = $1 AND d.is_active = TRUE AND d.organization_id = $2
+                `, [specialtyId, req.organizationId]);
                 const doctors = doctorsRes.rows;
 
                 const availableSlots = [];
@@ -50,16 +52,16 @@ module.exports = (client) => {
             // patient_phone/name might be needed if patient_id is not passed or for notifications
 
             try {
-                // Get duration and capacity from specialty
-                const specRes = await db.query('SELECT name, duration_minutes, capacity FROM specialties WHERE id = $1', [specialty_id]);
+                // Get duration and capacity from specialty (scoped to org)
+                const specRes = await db.query('SELECT name, duration_minutes, capacity FROM specialties WHERE id = $1 AND organization_id = $2', [specialty_id, req.organizationId]);
                 if (specRes.rows.length === 0) return res.status(404).json({ error: 'Specialty not found' });
 
                 const { duration_minutes, name: specialtyName, capacity } = specRes.rows[0];
 
                 // Check availability
                 const existingAppts = await db.query(
-                    "SELECT count(*) FROM appointments WHERE doctor_id = $1 AND start_datetime = $2 AND status != 'CANCELLED'",
-                    [doctor_id, start_datetime]
+                    "SELECT count(*) FROM appointments WHERE doctor_id = $1 AND start_datetime = $2 AND status != 'CANCELLED' AND organization_id = $3",
+                    [doctor_id, start_datetime, req.organizationId]
                 );
 
                 if (parseInt(existingAppts.rows[0].count) >= capacity) {
@@ -71,14 +73,18 @@ module.exports = (client) => {
 
                 // Insert appointment
                 const result = await db.query(
-                    `INSERT INTO appointments 
-             (patient_id, doctor_id, specialty_id, start_datetime, end_datetime, duration_minutes, source, confirmation_code, status, total_price, notes) 
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'BOOKED', $9, $10) 
+                    `INSERT INTO appointments
+             (organization_id, patient_id, doctor_id, specialty_id, start_datetime, end_datetime, duration_minutes, source, confirmation_code, status, total_price, notes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'BOOKED', $10, $11)
              RETURNING *`,
-                    [patient_id, doctor_id, specialty_id, start_datetime, end_datetime, duration_minutes, source || 'ADMIN', confCode, total_price || null, notes || null]
+                    [req.organizationId, patient_id, doctor_id, specialty_id, start_datetime, end_datetime, duration_minutes, source || 'ADMIN', confCode, total_price || null, notes || null]
                 );
 
                 const appointment = result.rows[0];
+
+                // Mirror into the org's GHL calendar (best-effort; no-op if not connected).
+                calendarSync.pushAppointment(appointment.id, req.organizationId)
+                    .catch(err => console.error('Calendar sync failed:', err.message));
 
                 // Send WhatsApp Notification (if client is available and we have phone number)
                 if (client) {
@@ -87,7 +93,7 @@ module.exports = (client) => {
                     let pName = patient_name;
 
                     if (!phone || !pName) {
-                        const patRes = await db.query('SELECT phone, full_name FROM patients WHERE id = $1', [patient_id]);
+                        const patRes = await db.query('SELECT phone, full_name FROM patients WHERE id = $1 AND organization_id = $2', [patient_id, req.organizationId]);
                         if (patRes.rows.length > 0) {
                             phone = patRes.rows[0].phone;
                             pName = patRes.rows[0].full_name;
@@ -96,8 +102,8 @@ module.exports = (client) => {
 
                     if (phone) {
                         const [docRes, userSetRes] = await Promise.all([
-                            db.query('SELECT phone, full_name FROM doctors WHERE id = $1', [doctor_id]),
-                            db.query('SELECT notify_personal_phone FROM users WHERE reference_id = $1 OR id = $1', [patient_id]) // Case patient
+                            db.query('SELECT phone, full_name FROM doctors WHERE id = $1 AND organization_id = $2', [doctor_id, req.organizationId]),
+                            db.query('SELECT notify_personal_phone FROM users WHERE (reference_id = $1 OR id = $1) AND organization_id = $2', [patient_id, req.organizationId]) // Case patient
                         ]);
 
                         const doctorName = docRes.rows[0]?.full_name;
@@ -118,7 +124,7 @@ module.exports = (client) => {
 
                         // Delayed notification to doctor (Check if enabled via env var, user setting and apply 15s delay)
                         if (doctorPhone && process.env.ENABLE_DOCTOR_NOTIFICATIONS !== 'false') {
-                            const docSetRes = await db.query('SELECT notify_personal_phone FROM users WHERE reference_id = $1', [doctor_id]);
+                            const docSetRes = await db.query('SELECT notify_personal_phone FROM users WHERE reference_id = $1 AND organization_id = $2', [doctor_id, req.organizationId]);
                             const docNotifyEnabled = docSetRes.rows.length === 0 || docSetRes.rows[0].notify_personal_phone !== false;
 
                             if (docNotifyEnabled) {
@@ -126,7 +132,7 @@ module.exports = (client) => {
                                     const dateStr = new Date(appointment.start_datetime).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Bogota' });
                                     const timeStr = new Date(appointment.start_datetime).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Bogota' });
                                     const docMessage = `🔔 *¡Nueva Cita Agendada!*\n\nHola Dr. ${doctorName}, tienes un nuevo paciente (agendado por administración):\n\n👤 Paciente: ${pName}\n📱 Teléfono: ${phone}\n📅 Fecha: ${dateStr}\n⏰ Hora: ${timeStr}\n🏥 Especialidad: ${specialtyName || ''}`;
-                                    await WhatsAppController.sendMessage(client, doctorPhone, docMessage);
+                                    await messaging.notify(req.organizationId, doctorPhone, docMessage);
                                 }, 15000); // 15 sec delay to avoid suspension
                             }
                         }
@@ -155,8 +161,8 @@ module.exports = (client) => {
                      JOIN patients p ON a.patient_id = p.id
                      JOIN doctors d ON a.doctor_id = d.id
                      LEFT JOIN specialties s ON a.specialty_id = s.id
-                     WHERE a.confirmation_code = $1 AND a.status IN ('BOOKED', 'CONFIRMED')`,
-                    [code.toUpperCase()]
+                     WHERE a.confirmation_code = $1 AND a.status IN ('BOOKED', 'CONFIRMED') AND a.organization_id = $2`,
+                    [code.toUpperCase(), req.organizationId]
                 );
 
                 if (result.rows.length === 0) {
@@ -172,7 +178,7 @@ module.exports = (client) => {
                 }
 
                 // Update status to COMPLETED
-                await db.query("UPDATE appointments SET status = 'COMPLETED' WHERE id = $1", [appointment.id]);
+                await db.query("UPDATE appointments SET status = 'COMPLETED' WHERE id = $1 AND organization_id = $2", [appointment.id, req.organizationId]);
 
                 res.json({
                     success: true,
@@ -204,8 +210,9 @@ module.exports = (client) => {
                     LEFT JOIN patients p ON a.patient_id = p.id
                     LEFT JOIN doctors d ON a.doctor_id = d.id
                     LEFT JOIN specialties s ON a.specialty_id = s.id
+                    WHERE a.organization_id = $1
                     ORDER BY a.start_datetime DESC
-                `);
+                `, [req.organizationId]);
                 res.json(result.rows);
             } catch (err) {
                 res.status(500).json({ error: err.message });
@@ -222,8 +229,8 @@ module.exports = (client) => {
                     const time = start_datetime.split('T')[1].substring(0, 5); // HH:MM
 
                     const blockRes = await db.query(
-                        'SELECT * FROM doctor_blocks WHERE doctor_id = $1 AND date = $2 AND start_time <= $3 AND end_time > $3',
-                        [doctor_id, date, time]
+                        'SELECT * FROM doctor_blocks WHERE doctor_id = $1 AND date = $2 AND start_time <= $3 AND end_time > $3 AND organization_id = $4',
+                        [doctor_id, date, time, req.organizationId]
                     );
 
                     if (blockRes.rows.length > 0) {
@@ -232,12 +239,18 @@ module.exports = (client) => {
                 }
 
                 const result = await db.query(
-                    'UPDATE appointments SET start_datetime = COALESCE($1, start_datetime), doctor_id = COALESCE($2, doctor_id) WHERE id = $3 RETURNING *',
-                    [start_datetime, doctor_id, id]
+                    'UPDATE appointments SET start_datetime = COALESCE($1, start_datetime), doctor_id = COALESCE($2, doctor_id) WHERE id = $3 AND organization_id = $4 RETURNING *',
+                    [start_datetime, doctor_id, id, req.organizationId]
                 );
 
                 if (result.rows.length === 0) return res.status(404).json({ error: 'Appointment not found' });
                 const updatedApt = result.rows[0];
+
+                // Reflect the reschedule in the org's GHL calendar (best-effort).
+                if (start_datetime) {
+                    calendarSync.pushAppointment(id, req.organizationId)
+                        .catch(err => console.error('Calendar sync failed:', err.message));
+                }
 
                 // Notify patient on rescheduling
                 if (client && start_datetime) {
@@ -258,7 +271,7 @@ module.exports = (client) => {
                                 const dateLabel = new Date(start_datetime).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Bogota' });
                                 const timeLabel = new Date(start_datetime).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Bogota' });
                                 const message = `🔄 *Aviso de Reprogramación*\n\nHola ${full_name}, te informamos que tu cita de *${spec_name}* ha sido reprogramada por administración:\n\n📅 Nueva Fecha: ${dateLabel}\n⏰ Nueva Hora: ${timeLabel}\n👨‍⚕️ Dr. ${doc_name}`;
-                                WhatsAppController.sendMessage(client, phone, message).catch(err => console.error('Failed to send update notification:', err));
+                                messaging.notify(req.organizationId, phone, message).catch(err => console.error('Failed to send update notification:', err));
                             }
                         }
                     } catch (notifyErr) {
@@ -276,11 +289,15 @@ module.exports = (client) => {
             const { id } = req.params;
             try {
                 const result = await db.query(
-                    "UPDATE appointments SET status = 'CANCELLED' WHERE id = $1 RETURNING *",
-                    [id]
+                    "UPDATE appointments SET status = 'CANCELLED' WHERE id = $1 AND organization_id = $2 RETURNING *",
+                    [id, req.organizationId]
                 );
                 if (result.rows.length === 0) return res.status(404).json({ error: 'Appointment not found' });
                 const cancelledApt = result.rows[0];
+
+                // Cancel the mirrored GHL calendar event (best-effort).
+                calendarSync.cancelAppointment(id, req.organizationId)
+                    .catch(err => console.error('Calendar cancel failed:', err.message));
 
                 // Notify patient on cancellation
                 if (client) {
@@ -298,7 +315,7 @@ module.exports = (client) => {
                             const { phone, full_name, spec_name, notify_personal_phone } = patRes.rows[0];
                             if (notify_personal_phone !== false) {
                                 const message = `🚫 *Cita Cancelada*\n\nHola ${full_name}, te informamos que tu cita de *${spec_name}* ha sido cancelada por administración. Si tienes dudas, por favor contáctanos.`;
-                                WhatsAppController.sendMessage(client, phone, message).catch(err => console.error('Failed to send cancel notification:', err));
+                                messaging.notify(req.organizationId, phone, message).catch(err => console.error('Failed to send cancel notification:', err));
                             }
                         }
                     } catch (notifyErr) {
@@ -312,6 +329,10 @@ module.exports = (client) => {
             }
         },
 
+        // NOTE (multi-tenant): both background jobs run platform-wide across all orgs.
+        // updateNoShows is org-agnostic (status transition only). sendReminders dispatches
+        // per organization through the messaging service, which routes each reminder to
+        // that org's channel (GHL Conversations, or the legacy WhatsApp fallback).
         async updateNoShows() {
             try {
                 const result = await db.query(
@@ -328,36 +349,43 @@ module.exports = (client) => {
         async sendReminders() {
             try {
                 const res = await db.query(`
-                    SELECT a.id, a.start_datetime, p.phone, p.full_name as patient_name, s.name as spec_name, d.full_name as doc_name
+                    SELECT a.id, a.organization_id, a.patient_id, a.start_datetime,
+                           p.phone, p.full_name as patient_name, s.name as spec_name, d.full_name as doc_name
                     FROM appointments a
                     JOIN patients p ON a.patient_id = p.id
                     JOIN specialties s ON a.specialty_id = s.id
                     JOIN doctors d ON a.doctor_id = d.id
-                    WHERE a.status = 'BOOKED' 
+                    WHERE a.status = 'BOOKED'
                     AND a.reminder_sent = FALSE
                     AND a.start_datetime > CURRENT_TIMESTAMP
                     AND a.start_datetime <= CURRENT_TIMESTAMP + INTERVAL '60 minutes'
                 `);
 
                 for (let apt of res.rows) {
-                    if (client && apt.phone) {
-                        // Check if patient has notifications enabled
-                        const userRes = await db.query('SELECT notify_personal_phone FROM users WHERE reference_id = $1', [apt.patient_id]);
-                        const notifyEnabled = userRes.rows.length === 0 || userRes.rows[0].notify_personal_phone !== false;
+                    if (!apt.phone) continue;
+                    if (!(await messaging.hasChannel(apt.organization_id))) continue;
 
-                        if (notifyEnabled) {
-                            const timeStr = new Date(apt.start_datetime).toLocaleTimeString('es-ES', {
-                                hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Bogota'
-                            });
-                            const message = `🔔 *Recordatorio de Cita*\n\nHola ${apt.patient_name}, te recordamos que tienes una cita programada en aproximadamente 1 hora:\n\n⏰ Hora: ${timeStr}\n🏥 Especialidad: ${apt.spec_name}\n👨‍⚕️ Dr. ${apt.doc_name}\n\n¡Por favor sé puntual!`;
-                            await WhatsAppController.sendMessage(client, apt.phone, message);
+                    // Check if patient has notifications enabled
+                    const userRes = await db.query('SELECT notify_personal_phone FROM users WHERE reference_id = $1', [apt.patient_id]);
+                    const notifyEnabled = userRes.rows.length === 0 || userRes.rows[0].notify_personal_phone !== false;
+
+                    if (notifyEnabled) {
+                        const timeStr = new Date(apt.start_datetime).toLocaleTimeString('es-ES', {
+                            hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Bogota'
+                        });
+                        const message = `🔔 *Recordatorio de Cita*\n\nHola ${apt.patient_name}, te recordamos que tienes una cita programada en aproximadamente 1 hora:\n\n⏰ Hora: ${timeStr}\n🏥 Especialidad: ${apt.spec_name}\n👨‍⚕️ Dr. ${apt.doc_name}\n\n¡Por favor sé puntual!`;
+                        try {
+                            await messaging.notify(apt.organization_id, apt.phone, message);
                             console.log(`[Auto-Job] Sent 1-hour reminder for appointment ${apt.id}`);
-                        } else {
-                            console.log(`[Auto-Job] Skipping reminder for appointment ${apt.id} (Notifications disabled by user)`);
+                        } catch (sendErr) {
+                            console.error(`[Auto-Job] Reminder send failed for ${apt.id}:`, sendErr.message);
+                            continue; // leave reminder_sent FALSE to retry next cycle
                         }
-
-                        await db.query('UPDATE appointments SET reminder_sent = TRUE WHERE id = $1', [apt.id]);
+                    } else {
+                        console.log(`[Auto-Job] Skipping reminder for appointment ${apt.id} (Notifications disabled by user)`);
                     }
+
+                    await db.query('UPDATE appointments SET reminder_sent = TRUE WHERE id = $1', [apt.id]);
                 }
             } catch (err) {
                 console.error('[Auto-Job Error] Failed to send reminders:', err);

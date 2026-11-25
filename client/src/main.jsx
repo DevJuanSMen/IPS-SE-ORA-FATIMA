@@ -1,5 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
+import './api/client' // configures axios (auth token + X-Org-Slug tenant header) globally
 import AppRouter from './AppRouter.jsx'
 import './index.css'
 

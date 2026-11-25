@@ -4,13 +4,43 @@ const createTables = async () => {
   const queryText = `
     CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
+    -- SaaS tenant: each organization is an independent clinic/customer.
+    CREATE TABLE IF NOT EXISTS organizations (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      name VARCHAR(200) NOT NULL,
+      slug VARCHAR(100) UNIQUE NOT NULL, -- used as the subdomain (clinica.tuapp.com)
+      logo_url TEXT,
+      primary_color VARCHAR(20) DEFAULT '#3B82F6',
+      contact_email VARCHAR(255),
+      contact_phone VARCHAR(30),
+      contact_url TEXT,
+      plan VARCHAR(50) DEFAULT 'FREE',
+      is_active BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS users (
       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-      username VARCHAR(100) UNIQUE NOT NULL,
+      organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE, -- NULL only for SUPERADMIN
+      username VARCHAR(100) NOT NULL,
       password_hash VARCHAR(255) NOT NULL,
-      role VARCHAR(50) NOT NULL DEFAULT 'PATIENT', -- ADMIN, DOCTOR, RECEPTIONIST, PATIENT
+      role VARCHAR(50) NOT NULL DEFAULT 'PATIENT', -- SUPERADMIN, ADMIN, DOCTOR, RECEPTIONIST, LAB, MANAGER, DIRECTOR, PATIENT
       reference_id UUID, -- References to doctor.id or patient.id if needed
       notify_personal_phone BOOLEAN DEFAULT TRUE,
+      is_active BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (organization_id, username)
+    );
+
+    -- Doctors (staff providers). Previously referenced by FKs but never defined here,
+    -- which broke fresh-database initialization. Defined explicitly now.
+    CREATE TABLE IF NOT EXISTS doctors (
+      id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+      organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+      full_name VARCHAR(255) NOT NULL,
+      phone VARCHAR(30),
       is_active BOOLEAN DEFAULT TRUE,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -217,51 +247,15 @@ const createTables = async () => {
     );
 
     CREATE TABLE IF NOT EXISTS settings (
-      key VARCHAR(100) PRIMARY KEY,
+      organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+      key VARCHAR(100) NOT NULL,
       value TEXT,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- Initialize default settings
-    INSERT INTO settings (key, value) VALUES ('is_bot_enabled', 'true') ON CONFLICT (key) DO NOTHING;
-
-
-    -- Data Migration: Insert default services and link existing specialties
-    DO $$
-    DECLARE
-        v_medicina_especializada_id UUID;
-    BEGIN
-        -- Insert initial services if empty
-        INSERT INTO services (name) VALUES 
-            ('Laboratorio Clinico'),
-            ('Medicina Especializada'),
-            ('Ecografia'),
-            ('Radiografias'),
-            ('Fisioterapia'),
-            ('Odontologia'),
-            ('Enfermeria'),
-            ('Medicina General')
-        ON CONFLICT (name) DO NOTHING;
-
-        -- Get ID for 'Medicina Especializada'
-        SELECT id INTO v_medicina_especializada_id FROM services WHERE name = 'Medicina Especializada' LIMIT 1;
-
-        -- Assign all current specialties to 'Medicina Especializada' if they have no service_id yet
-        IF v_medicina_especializada_id IS NOT NULL THEN
-            UPDATE specialties SET service_id = v_medicina_especializada_id WHERE service_id IS NULL;
-        END IF;
-
-        -- Seed initial entities (EPS)
-        INSERT INTO entities (name) VALUES 
-            ('PARTICULAR'),
-            ('ARL'),
-            ('SOAT'),
-            ('ALIANZA SALUD'),
-            ('COMPENSAR'),
-            ('MEDICINA PREPAGADA')
-        ON CONFLICT (name) DO NOTHING;
-
-    END $$;
+    -- NOTE: default settings and the default services/entities catalog are seeded
+    -- per-organization by db/multitenant.js (for the default org) and by tenant
+    -- onboarding (for new orgs), since names are now unique per-organization.
   `;
   try {
     await pool.query(queryText);

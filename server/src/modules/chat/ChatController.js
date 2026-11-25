@@ -1,12 +1,13 @@
 const db = require('../../db');
+const messaging = require('../../services/messaging');
 
 const ChatController = (client) => ({
     // List all active conversations with the latest message
     getChats: async (req, res) => {
         try {
             const query = `
-                SELECT 
-                    s.phone, 
+                SELECT
+                    s.phone,
                     s.is_bot_active,
                     s.state,
                     s.advisor_requested,
@@ -16,15 +17,17 @@ const ChatController = (client) => ({
                     m.timestamp as last_message_time,
                     m.from_me
                 FROM conversation_sessions s
-                LEFT JOIN patients p ON s.phone = p.phone
+                LEFT JOIN patients p ON s.phone = p.phone AND p.organization_id = s.organization_id
                 LEFT JOIN (
                     SELECT DISTINCT ON (phone) phone, body, timestamp, from_me
                     FROM messages
+                    WHERE organization_id = $1
                     ORDER BY phone, timestamp DESC
                 ) m ON s.phone = m.phone
+                WHERE s.organization_id = $1
                 ORDER BY s.advisor_requested DESC, m.timestamp DESC NULLS LAST
             `;
-            const result = await db.query(query);
+            const result = await db.query(query, [req.organizationId]);
             res.json(result.rows);
         } catch (err) {
             console.error('Error fetching chats:', err);
@@ -37,8 +40,8 @@ const ChatController = (client) => ({
         const { phone } = req.params;
         try {
             const result = await db.query(
-                'SELECT * FROM messages WHERE phone = $1 ORDER BY timestamp ASC',
-                [phone]
+                'SELECT * FROM messages WHERE phone = $1 AND organization_id = $2 ORDER BY timestamp ASC',
+                [phone, req.organizationId]
             );
             res.json(result.rows);
         } catch (err) {
@@ -55,18 +58,20 @@ const ChatController = (client) => ({
         if (!body) return res.status(400).json({ error: 'Message body is required' });
 
         try {
-            await client.sendMessage(phone, body);
+            // Routed through the dispatcher: GHL Conversations when the org is connected,
+            // else the legacy WhatsApp session.
+            await messaging.notify(req.organizationId, phone, body);
 
             // Log outgoing message
             await db.query(
-                'INSERT INTO messages (phone, body, from_me) VALUES ($1, $2, $3)',
-                [phone, body, true]
+                'INSERT INTO messages (organization_id, phone, body, from_me) VALUES ($1, $2, $3, $4)',
+                [req.organizationId, phone, body, true]
             );
 
             // If an advisor was requested, mark it as handled since we are replying manually
             await db.query(
-                'UPDATE conversation_sessions SET advisor_requested = FALSE WHERE phone = $1',
-                [phone]
+                'UPDATE conversation_sessions SET advisor_requested = FALSE WHERE phone = $1 AND organization_id = $2',
+                [phone, req.organizationId]
             );
 
             res.json({ success: true });
@@ -83,8 +88,8 @@ const ChatController = (client) => ({
 
         try {
             await db.query(
-                'UPDATE conversation_sessions SET is_bot_active = $1 WHERE phone = $2',
-                [active, phone]
+                'UPDATE conversation_sessions SET is_bot_active = $1 WHERE phone = $2 AND organization_id = $3',
+                [active, phone, req.organizationId]
             );
             res.json({ success: true, is_bot_active: active });
         } catch (err) {
@@ -98,9 +103,9 @@ const ChatController = (client) => ({
         const { phone } = req.params;
         try {
             // Eliminar mensajes
-            await db.query('DELETE FROM messages WHERE phone = $1', [phone]);
+            await db.query('DELETE FROM messages WHERE phone = $1 AND organization_id = $2', [phone, req.organizationId]);
             // Eliminar la sesión
-            await db.query('DELETE FROM conversation_sessions WHERE phone = $1', [phone]);
+            await db.query('DELETE FROM conversation_sessions WHERE phone = $1 AND organization_id = $2', [phone, req.organizationId]);
             res.json({ success: true });
         } catch (err) {
             console.error('Error deleting chat:', err);

@@ -1,35 +1,16 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import axios from 'axios';
+import { OrgProvider } from './context/OrgContext';
 import App from './App';
 import Login from './pages/Login';
 import DoctorDashboard from './pages/DoctorDashboard';
 import ReceptionistDashboard from './pages/ReceptionistDashboard';
 import LabDashboard from './pages/LabDashboard';
 import PatientDashboard from './pages/PatientDashboard';
+import SuperAdminDashboard from './pages/SuperAdminDashboard';
 
-// Axios interceptor: add token to every request
-axios.interceptors.request.use(
-    (config) => {
-        const token = localStorage.getItem('token');
-        if (token) config.headers['Authorization'] = `Bearer ${token}`;
-        return config;
-    },
-    (error) => Promise.reject(error)
-);
-
-// Handle expired tokens globally
-axios.interceptors.response.use(
-    (response) => response,
-    (error) => {
-        if (error.response && error.response.status === 401) {
-            localStorage.removeItem('token');
-            localStorage.removeItem('user');
-            window.location.href = '/login';
-        }
-        return Promise.reject(error);
-    }
-);
+// Axios interceptors (auth token, X-Org-Slug tenant header, 401 handling) are
+// configured centrally in api/client.js, imported once in main.jsx.
 
 const getUser = () => {
     try { return JSON.parse(localStorage.getItem('user') || '{}'); }
@@ -50,6 +31,7 @@ const PrivateRoute = ({ children, roles }) => {
 
 const getRoleHome = (role) => {
     switch (role) {
+        case 'SUPERADMIN': return '/superadmin';
         case 'DOCTOR': return '/doctor';
         case 'RECEPTIONIST': return '/receptionist';
         case 'LAB': return '/lab';
@@ -70,9 +52,18 @@ export { getRoleHome };
 
 export default function AppRouter() {
     return (
+        <OrgProvider>
         <BrowserRouter>
             <Routes>
                 <Route path="/login" element={<Login />} />
+
+                {/* Platform superadmin */}
+                <Route path="/superadmin" element={
+                    <PrivateRoute roles={['SUPERADMIN']}>
+                        <SuperAdminDashboard />
+                    </PrivateRoute>
+                } />
+
 
                 {/* Admin */}
                 <Route path="/*" element={
@@ -113,5 +104,6 @@ export default function AppRouter() {
                 <Route path="/dashboard" element={<RoleRedirect />} />
             </Routes>
         </BrowserRouter>
+        </OrgProvider>
     );
 }

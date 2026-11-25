@@ -38,6 +38,7 @@ import {
     Filter,
     CalendarDays, // Added from user's lucide-react list
     Settings, // Added from user's lucide-react list
+    Palette,
     LogOut, // Added from user's lucide-react list
     CheckCircle2, // Added from user's lucide-react list
     XCircle, // Added from user's lucide-react list
@@ -59,15 +60,18 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import axios from 'axios';
-import LogoImage from '../assets/Diseño sin título (9).png';
+import OrgLogo from './components/OrgLogo';
 
 // Import Profile Component
 import ProfileView from './components/ProfileView';
+import BrandingSettings from './components/BrandingSettings';
+import { useOrg } from './context/OrgContext';
 
 const API_URL = "";
 const socket = io("/");
 
 function App() {
+    const { org } = useOrg();
     const [user, setUser] = useState(JSON.parse(localStorage.getItem('user')) || {});
     const [qrCode, setQrCode] = useState('');
     const [status, setStatus] = useState('disconnected'); // disconnected, connecting, qr, ready, error
@@ -1260,8 +1264,9 @@ function App() {
         <div className="flex min-h-screen bg-slate-100 dark:bg-[#111C44] text-slate-800 dark:text-slate-100 transition-colors duration-300">
             {/* Sidebar */}
             <aside className="w-64 bg-white dark:bg-[#1F232B] border-r border-slate-200 dark:border-[#2C313C] py-6 px-4 flex flex-col transition-colors duration-300 sticky top-0 h-screen z-50">
-                <div className="flex items-center justify-center mb-8">
-                    <img src={LogoImage} alt="IPS Nuestra Señora de Fátima Logo" className="h-28 w-auto object-contain" />
+                <div className="flex flex-col items-center justify-center mb-8">
+                    <OrgLogo className="h-24 w-auto" size={48} />
+                    <span className="mt-2 text-sm font-bold text-center leading-tight" style={{ color: org.primary_color || undefined }}>{org.name}</span>
                 </div>
 
                 <nav className="flex flex-col gap-1 overflow-y-auto custom-scrollbar flex-1 pr-2">
@@ -1292,6 +1297,7 @@ function App() {
                     {/* Placeholder for future Turnos tab */}
 
                     <SidebarItem id="profile" icon={User} label="Mi Perfil" />
+                    <SidebarItem id="branding" icon={Palette} label="Personalización" />
 
                     <div className="mt-8 mb-2 px-3 text-[10px] font-bold text-slate-500 uppercase tracking-widest border-t border-[#2C313C] pt-6">CONFIGURACIÓN BOT</div>
                     <SidebarItem id="buzon" icon={Inbox} label="Buzón (Web)" unread={unreadSuggestions} />
@@ -1308,7 +1314,7 @@ function App() {
                             <AlertCircle size={18} /> Reportar un problema
                         </span>
                     </a>
-                    <a href="https://ipsnuestrasenoradefatima.com/contacto/" target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all text-slate-400 hover:bg-white/5 hover:text-white">
+                    <a href={org.contact_url || '#'} target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all text-slate-400 hover:bg-white/5 hover:text-white">
                         <span className="font-medium text-sm flex items-center gap-3">
                             <Mail size={18} /> Contáctanos
                         </span>
@@ -2702,6 +2708,11 @@ function App() {
                         <ProfileView user={user} onUpdateUser={setUser} />
                     )}
 
+                    {/* ============ BRANDING TAB ============ */}
+                    {activeTab === 'branding' && (
+                        <BrandingSettings />
+                    )}
+
                     {/* ============ BUZON TAB ============ */}
                     {activeTab === 'buzon' && (
                         <div className="space-y-6 max-w-5xl mx-auto animate-in fade-in duration-500">
@@ -3847,7 +3858,7 @@ function App() {
                                 <div className="space-y-4">
                                     <h4 className="font-bold text-lg text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-700 pb-2">1. Introducción</h4>
                                     <p className="text-sm leading-relaxed">
-                                        En la IPS Nuestra Señora de Fatima, la seguridad y la privacidad de la información personal de nuestros pacientes y usuarios son nuestra máxima prioridad. Esta política describe de forma detallada cómo recopilamos, utilizamos, almacenamos, protegemos y compartimos la información personal y financiera. Nos regimos por los más altos estándares internacionales de seguridad y privacidad, y nos comprometemos a cumplir con las normativas locales e internacionales, como el Reglamento General de Protección de Datos (GDPR), la Ley de Protección de Datos Personales y demás disposiciones aplicables.
+                                        En {org.name}, la seguridad y la privacidad de la información personal de nuestros pacientes y usuarios son nuestra máxima prioridad. Esta política describe de forma detallada cómo recopilamos, utilizamos, almacenamos, protegemos y compartimos la información personal y financiera. Nos regimos por los más altos estándares internacionales de seguridad y privacidad, y nos comprometemos a cumplir con las normativas locales e internacionales, como el Reglamento General de Protección de Datos (GDPR), la Ley de Protección de Datos Personales y demás disposiciones aplicables.
                                     </p>
                                 </div>
 
@@ -3902,7 +3913,7 @@ function App() {
 
                                 <div className="space-y-4">
                                     <h4 className="font-bold text-lg text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-700 pb-2">10. Cambios en la Política</h4>
-                                    <p className="text-sm leading-relaxed">IPS Nuestra Señora de Fatima se reserva el derecho de modificar esta política en cualquier momento. Los cambios serán comunicados a los usuarios mediante los canales oficiales y se actualizará la fecha de la última revisión.</p>
+                                    <p className="text-sm leading-relaxed">{org.name} se reserva el derecho de modificar esta política en cualquier momento. Los cambios serán comunicados a los usuarios mediante los canales oficiales y se actualizará la fecha de la última revisión.</p>
                                 </div>
 
                                 <div className="space-y-4">
