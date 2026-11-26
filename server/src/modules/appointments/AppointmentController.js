@@ -129,10 +129,14 @@ module.exports = (client) => {
 
                             if (docNotifyEnabled) {
                                 setTimeout(async () => {
-                                    const dateStr = new Date(appointment.start_datetime).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Bogota' });
-                                    const timeStr = new Date(appointment.start_datetime).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Bogota' });
-                                    const docMessage = `🔔 *¡Nueva Cita Agendada!*\n\nHola Dr. ${doctorName}, tienes un nuevo paciente (agendado por administración):\n\n👤 Paciente: ${pName}\n📱 Teléfono: ${phone}\n📅 Fecha: ${dateStr}\n⏰ Hora: ${timeStr}\n🏥 Especialidad: ${specialtyName || ''}`;
-                                    await messaging.notify(req.organizationId, doctorPhone, docMessage);
+                                    try {
+                                        const dateStr = new Date(appointment.start_datetime).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Bogota' });
+                                        const timeStr = new Date(appointment.start_datetime).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'America/Bogota' });
+                                        const docMessage = `🔔 *¡Nueva Cita Agendada!*\n\nHola Dr. ${doctorName}, tienes un nuevo paciente (agendado por administración):\n\n👤 Paciente: ${pName}\n📱 Teléfono: ${phone}\n📅 Fecha: ${dateStr}\n⏰ Hora: ${timeStr}\n🏥 Especialidad: ${specialtyName || ''}`;
+                                        await messaging.notify(req.organizationId, doctorPhone, docMessage);
+                                    } catch (e) {
+                                        console.error('Doctor notification failed:', e.message);
+                                    }
                                 }, 15000); // 15 sec delay to avoid suspension
                             }
                         }

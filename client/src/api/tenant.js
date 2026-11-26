@@ -34,6 +34,10 @@ function readOverride() {
 }
 
 export function getOrgSlug() {
+  // Single-tenant build (one clinic on a plain domain): pin the org at build time so
+  // the deployment's own subdomain is never mistaken for a tenant slug.
+  if (import.meta.env.VITE_FORCE_ORG_SLUG) return String(import.meta.env.VITE_FORCE_ORG_SLUG).toLowerCase();
+
   const fromHost = slugFromHost(window.location.hostname);
   if (fromHost) return fromHost;
   return readOverride();

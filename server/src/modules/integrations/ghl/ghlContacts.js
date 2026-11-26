@@ -56,6 +56,17 @@ async function getOrCreateContactId(organizationId, patient) {
   return contactId;
 }
 
+/**
+ * Assign a contact (and thus its conversation) to a GHL user — used for sede routing:
+ * the bot hands a Medellín chat to the Medellín advisor so only they see it.
+ */
+async function assignContactToUser(organizationId, contactId, userId) {
+  if (!contactId || !userId) return null;
+  const client = await ghl.apiClient(organizationId);
+  const { data } = await client.put(`/contacts/${contactId}`, { assignedTo: userId });
+  return data;
+}
+
 /** Look up one of our patients by the GHL contact id (used by inbound webhooks). */
 async function findPatientByContactId(organizationId, contactId) {
   const { rows } = await db.query(
@@ -65,4 +76,4 @@ async function findPatientByContactId(organizationId, contactId) {
   return rows[0] || null;
 }
 
-module.exports = { upsertContact, getOrCreateContactId, findPatientByContactId };
+module.exports = { upsertContact, getOrCreateContactId, assignContactToUser, findPatientByContactId };

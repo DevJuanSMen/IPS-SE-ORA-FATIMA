@@ -49,6 +49,10 @@ function slugFromHost(host) {
 
 /** Resolve a tenant slug from the request, without hitting the DB. */
 function resolveSlug(req) {
+  // Single-tenant deployments (e.g. one clinic on a plain Railway domain) pin the
+  // tenant via FORCE_TENANT_SLUG so host/subdomain resolution is bypassed entirely.
+  if (process.env.FORCE_TENANT_SLUG) return process.env.FORCE_TENANT_SLUG.trim().toLowerCase();
+
   const header = req.headers['x-org-slug'];
   if (header && typeof header === 'string' && header.trim()) {
     const s = header.trim().toLowerCase();

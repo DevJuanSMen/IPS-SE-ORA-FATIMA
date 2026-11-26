@@ -212,8 +212,8 @@ const WhatsAppController = {
                 return; // Ignore doctors
             }
 
-            // 1. Log incoming message
-            await this.logMessage(phone, text, false, organizationId);
+            // 1. Log incoming message (skipped when an upstream bridge already logged it)
+            if (!msg._skipInboundLog) await this.logMessage(phone, text, false, organizationId);
 
             let session = await this.getOrCreateSession(phone, organizationId);
 

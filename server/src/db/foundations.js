@@ -95,12 +95,17 @@ async function migrate() {
       `CREATE INDEX IF NOT EXISTS idx_ghl_integrations_location ON ghl_integrations (location_id)`
     );
 
-    // 4. Per-sede scoping on the scheduling tables. Nullable so existing rows (and
-    //    single-sede orgs) keep working until assigned.
-    for (const table of ['doctors', 'doctor_schedules', 'doctor_blocks', 'appointments', 'users']) {
+    // 4. Per-sede scoping. Nullable so existing rows (and single-sede orgs) keep
+    //    working until assigned. conversation_sessions gets branch_id so an inbound
+    //    chat can be tagged to the sede it belongs to (single-line sede routing).
+    for (const table of ['doctors', 'doctor_schedules', 'doctor_blocks', 'appointments', 'users', 'conversation_sessions']) {
       await addColumn(client, table, 'branch_id',
         `branch_id UUID REFERENCES branches(id) ON DELETE SET NULL`);
     }
+
+    // Each sede can map to a GHL user/team (the advisor who handles that sede's chats)
+    // so the bot can assign the conversation on handoff.
+    await addColumn(client, 'branches', 'ghl_user_id', `ghl_user_id VARCHAR(100)`);
 
     // 5. External-id mapping to GHL resources.
     await addColumn(client, 'patients', 'ghl_contact_id', `ghl_contact_id VARCHAR(100)`);

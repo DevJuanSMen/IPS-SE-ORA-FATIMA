@@ -65,6 +65,7 @@ import OrgLogo from './components/OrgLogo';
 // Import Profile Component
 import ProfileView from './components/ProfileView';
 import BrandingSettings from './components/BrandingSettings';
+import AdminConfig from './pages/AdminConfig';
 import { useOrg } from './context/OrgContext';
 
 const API_URL = "";
@@ -1216,47 +1217,24 @@ function App() {
     );
 
     const WhatsappConnectionView = () => (
-        <div className="bg-slate-800 p-8 rounded-2xl shadow-2xl border border-slate-700 max-w-md w-full text-center mx-auto mt-10 text-white">
-            <h1 className="text-3xl font-bold mb-6 flex items-center justify-center gap-2">
-                <MessageSquare className="text-green-500" /> WhatsApp Bot
+        <div className="bg-white dark:bg-slate-800 p-8 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 max-w-md w-full text-center mx-auto mt-10">
+            <h1 className="text-2xl font-bold mb-2 flex items-center justify-center gap-2 text-slate-800 dark:text-white">
+                <MessageSquare className="text-green-500" /> Mensajería
             </h1>
-
-            {status === 'connecting' && (
-                <div className="flex flex-col items-center gap-4">
-                    <RefreshCw className="animate-spin text-blue-400" size={48} />
-                    <p>Conectando con el servidor...</p>
-                </div>
-            )}
-
-            {status === 'qr' && qrCode && (
-                <div className="flex flex-col items-center gap-6">
-                    <p className="text-slate-300">Escanea el código QR para conectar el Bot al sistema</p>
-                    <div className="bg-white p-4 rounded-xl">
-                        <QRCodeCanvas value={qrCode} size={256} />
-                    </div>
-                    <p className="text-xs text-slate-400">Asegúrate de vincular tu dispositivo móvil de la clínica.</p>
-                </div>
-            )}
-
-            {status === 'error' && (
-                <div className="flex flex-col items-center gap-4">
-                    <AlertCircle className="text-red-500" size={48} />
-                    <h2 className="text-xl font-bold text-red-400">Error de Inicialización</h2>
-                    <div className="bg-slate-900 p-3 rounded-lg text-xs font-mono text-red-300 break-all">{errorMsg}</div>
-                    <button onClick={() => socket.emit('reset_session')} className="mt-4 bg-slate-700 hover:bg-slate-600 text-white px-6 py-2 rounded-xl font-bold flex items-center gap-2">
-                        <RefreshCw size={18} /> Reiniciar Sesión
-                    </button>
-                </div>
-            )}
-
-            {status === 'disconnected' && (
-                <div className="flex flex-col items-center gap-4">
-                    <div className="text-slate-400 italic mb-2">Servicio desconectado o sesión bloqueada.</div>
-                    <button onClick={() => socket.emit('reset_session')} className="bg-slate-700 hover:bg-slate-600 text-white px-6 py-2 rounded-xl font-bold flex items-center gap-2">
-                        <RefreshCw size={18} /> Forzar Reinicio de Sesión
-                    </button>
-                </div>
-            )}
+            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+                WhatsApp, Instagram y Facebook se gestionan de forma oficial a través de GoHighLevel.
+            </p>
+            <div className="flex items-center justify-center gap-2 mb-6">
+                <span className="px-3 py-1 rounded-full text-xs font-medium bg-green-50 text-green-600 border border-green-200">WhatsApp</span>
+                <span className="px-3 py-1 rounded-full text-xs font-medium bg-pink-50 text-pink-600 border border-pink-200">Instagram</span>
+                <span className="px-3 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-600 border border-blue-200">Facebook</span>
+            </div>
+            <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-300 text-sm mb-4">
+                Conecta la cuenta de GoHighLevel para activar la mensajería y el ruteo por sede.
+            </div>
+            <button onClick={() => setActiveTab('config')} className="w-full px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium">
+                Ir a Configuración → Conectar GoHighLevel
+            </button>
         </div>
     );
 
@@ -1302,23 +1280,7 @@ function App() {
                     <div className="mt-8 mb-2 px-3 text-[10px] font-bold text-slate-500 uppercase tracking-widest border-t border-[#2C313C] pt-6">CONFIGURACIÓN BOT</div>
                     <SidebarItem id="buzon" icon={Inbox} label="Buzón (Web)" unread={unreadSuggestions} />
                     <SidebarItem id="chatbot_config" icon={Settings} label="Configurar FAQs" />
-
-                    <div className="mt-8 mb-2 px-3 text-[10px] font-bold text-slate-500 uppercase tracking-widest border-t border-[#2C313C] pt-6">SOPORTE IPS</div>
-                    <button onClick={() => setShowPoliciesModal(true)} className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all text-slate-400 hover:bg-white/5 hover:text-white">
-                        <span className="font-medium text-sm flex items-center gap-3">
-                            <span className="w-4 h-4 rounded border border-current flex items-center justify-center text-[10px]">🏛️</span> Políticas IPS
-                        </span>
-                    </button>
-                    <a href="https://docs.google.com/forms/d/e/1FAIpQLSdMCtnGy3-rbXlPI3Z5P0rZiL9pvnJ6qUUZRYAD8yqVQocgdQ/viewform" target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all text-slate-400 hover:bg-white/5 hover:text-white">
-                        <span className="font-medium text-sm flex items-center gap-3">
-                            <AlertCircle size={18} /> Reportar un problema
-                        </span>
-                    </a>
-                    <a href={org.contact_url || '#'} target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all text-slate-400 hover:bg-white/5 hover:text-white">
-                        <span className="font-medium text-sm flex items-center gap-3">
-                            <Mail size={18} /> Contáctanos
-                        </span>
-                    </a>
+                    <SidebarItem id="config" icon={Building2} label="Sedes y Horarios" />
                 </nav>
 
                 <div className="mt-auto pt-4 border-t border-[#2C313C]">
@@ -1357,7 +1319,6 @@ function App() {
                             <span className="text-sm font-bold hidden sm:inline">{isBotGlobalActive ? 'Bot ON' : 'Bot OFF'}</span>
                         </button>
 
-                        <a href="https://entregaderesultados.com/ipsnsf_lab/" target="_blank" rel="noopener noreferrer" className="hidden sm:inline text-blue-500 dark:text-blue-400 text-sm font-medium hover:text-blue-600 dark:hover:text-blue-300 transition-colors">Portal de Resultados</a>
 
                         <div className="relative cursor-pointer" onClick={() => setActiveTab('buzon')}>
                             <Bell className="text-slate-500 dark:text-slate-400 hover:text-blue-500 transition-colors" size={20} />
@@ -2701,6 +2662,11 @@ function App() {
                                 )}
                             </div>
                         </div>
+                    )}
+
+                    {/* ============ CONFIG TAB (Sedes y Horarios) ============ */}
+                    {activeTab === 'config' && (
+                        <AdminConfig embedded />
                     )}
 
                     {/* ============ PROFILE TAB ============ */}

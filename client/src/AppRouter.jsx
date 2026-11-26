@@ -8,6 +8,7 @@ import ReceptionistDashboard from './pages/ReceptionistDashboard';
 import LabDashboard from './pages/LabDashboard';
 import PatientDashboard from './pages/PatientDashboard';
 import SuperAdminDashboard from './pages/SuperAdminDashboard';
+import AdminConfig from './pages/AdminConfig';
 
 // Axios interceptors (auth token, X-Org-Slug tenant header, 401 handling) are
 // configured centrally in api/client.js, imported once in main.jsx.
@@ -64,6 +65,13 @@ export default function AppRouter() {
                     </PrivateRoute>
                 } />
 
+
+                {/* Admin configuration (sedes, bot hours, bot info) */}
+                <Route path="/configuracion" element={
+                    <PrivateRoute roles={['ADMIN', 'SUPERADMIN']}>
+                        <AdminConfig />
+                    </PrivateRoute>
+                } />
 
                 {/* Admin */}
                 <Route path="/*" element={
